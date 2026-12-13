@@ -314,13 +314,21 @@ class Jellyfin(CBaseHostClass):
     def listMain(self, cItem):
         printDBG('Jellyfin.listMain')
         if self._needLogin():
-            return
+            # a row with the reason - with the search rows below the host error alone would not be shown
+            msg = self.loginError or _('Enter the address of your Jellyfin server in the host settings (e.g. http://192.168.1.10:8096).')
+            self.addMarker({'title': msg, 'desc': msg})
+            return False
         data = self._json('/Users/%s/Views' % self.userId)
-        for item in (data or {}).get('Items', []):
+        items = (data or {}).get('Items', [])
+        if not items:
+            msg = _('Jellyfin: the user has no libraries or no access to them (Dashboard -> Users -> Access).')
+            self.addMarker({'title': msg, 'desc': msg})
+        for item in items:
             params = dict(cItem)
             params.update({'category': 'list_items', 'title': ensure_str(item.get('Name', '')),
                            'item_id': ensure_str(item.get('Id', '')), 'icon': self._icon(item), 'desc': ''})
             self.addDir(params)
+        return True
 
     def listItems(self, cItem):
         printDBG('Jellyfin.listItems [%s]' % cItem.get('item_id', ''))
@@ -392,8 +400,8 @@ class Jellyfin(CBaseHostClass):
         self.currList = []
         if name is None:
             cItem = {'name': 'category'}
-            self.listMain(cItem)
-            self.listsTab(self.searchItems(), cItem)
+            if self.listMain(cItem):
+                self.listsTab(self.searchItems(), cItem)
         elif category == 'list_items':
             self.listItems(self.currItem)
         elif category in ('search', 'search_next_page'):
