@@ -9,13 +9,16 @@ LAST_MODIFIED = "13.12.2026"
 #   Browsing: /Users/<id>/Views -> libraries; inside a library the plain item tree (Folder / BoxSet /
 #   Series -> Season -> Episode) with paging (StartIndex / Limit); movies, episodes, videos and music
 #   videos are VIDEO rows, songs are AUDIO rows.
-#   Playback: /Videos/<id>/stream?static=true&api_key=<token> (direct play of the original file,
+#   Playback: /Videos/<id>/stream?static=true&ApiKey=<token> (direct play of the original file,
+#   ApiKey - Jellyfin 12 does not read the old api_key any more,
 #   no transcoding) and /Audio/<id>/stream?static=true for music; the extensionless endpoint answers
 #   with the real Content-Type, so it works for mp4 / mkv / ts alike. The token goes into the query,
 #   because the player does not send own headers; it never lands in favourites (items carry the item
 #   id only, the stream URL is built in getLinksForVideo).
 #   Search: searchTerm over the whole server (movies / episodes / videos / audio), 200 rows per page.
 # 13.12.2026 - new host
+# 13.12.2026 - address copied from the browser (/web/#/...) and without port accepted, X-Emby-Authorization
+#              fallback for older servers, login errors say what is wrong (no answer / not Jellyfin / password)
 ###################################################
 # LOCAL import
 ###################################################
@@ -30,6 +33,7 @@ from Plugins.Extensions.IPTVPlayer.p2p3.manipulateStrings import ensure_str
 ###################################################
 # FOREIGN import
 ###################################################
+import re
 from Components.config import config, ConfigText, getConfigListEntry
 ###################################################
 
@@ -63,15 +67,26 @@ class Jellyfin(CBaseHostClass):
         self.userId = ''
         self.loginFor = None
         self.loginError = ''
+        self.baseFix = None
+        self.lastUrl = ''
         self.DEFAULT_ICON_URL = ''
 
     ###################################################
     # helpers
     ###################################################
-    def _server(self):
-        server = ensure_str(config.plugins.iptvplayer.jellyfin_server.value).strip().rstrip('/')
+    def _configServer(self):
+        server = ensure_str(config.plugins.iptvplayer.jellyfin_server.value).strip()
+        # an address copied from the browser: http://ip:8096/web/#/home.html -> http://ip:8096
+        server = server.split('#', 1)[0].split('?', 1)[0].replace('\\', '/').strip()
         if server and '://' not in server:
             server = 'http://' + server
+        server = re.sub(r'(?i)/web(/.*)?$', '', server.rstrip('/')).rstrip('/')
+        return server
+
+    def _server(self):
+        server = self._configServer()
+        if self.baseFix and server == self.baseFix[0]:
+            return self.baseFix[1]
         return server
 
     def getMainUrl(self):
@@ -88,26 +103,45 @@ class Jellyfin(CBaseHostClass):
             header += ', Token="%s"' % token
         return header
 
-    def _json(self, path, post=None):
+    def _request(self, path, post=None, embyHeader=False):
+        """-> (HTTP status or 0 when the server did not answer, decoded JSON or None)"""
         params = dict(self.defaultParams)
         params['header'] = dict(self.HEADER, Accept='application/json')
-        params['ignore_http_code_ranges'] = [(400, 499)]
-        if self.token:
-            params['header']['Authorization'] = self._authHeader(self.token)
-        else:
-            params['header']['Authorization'] = self._authHeader()
+        params['ignore_http_code_ranges'] = [(400, 599)]
+        params['timeout'] = 15
+        auth = self._authHeader(self.token)
+        params['header']['Authorization'] = auth
+        if embyHeader:  # Jellyfin < 10.9 / Emby only read this one
+            params['header']['X-Emby-Authorization'] = auth
         if post is not None:
             params['header']['Content-Type'] = 'application/json'
             params['raw_post_data'] = True
             post = json_dumps(post)
+        self.cm.meta = {}
         sts, data = self.cm.getPage(self.getFullUrl(path), params, post)
-        if not data:
-            return None
+        meta = getattr(data, 'meta', None) or self.cm.meta or {}
+        self.lastUrl = ensure_str(meta.get('url') or '')
         try:
-            return json_loads(ensure_str(data))
+            code = int(meta.get('status_code') or 0)
         except Exception:
-            printDBG('Jellyfin._json no JSON from %s' % path)
-        return None
+            code = 0
+        if code == 0 and sts and data:
+            code = 200
+        obj = None
+        if data:
+            try:
+                obj = json_loads(ensure_str(data))
+            except Exception:
+                printDBG('Jellyfin._request no JSON from %s (HTTP %s)' % (path, code))
+        return code, obj
+
+    def _json(self, path, post=None):
+        code, obj = self._request(path, post)
+        if code == 401 and self.token and not path.startswith('/Users/AuthenticateByName'):
+            self.token = ''  # token removed on the server (Dashboard -> API keys / devices) - log in again
+            if self._getToken():
+                code, obj = self._request(path, post)
+        return obj
 
     def _needLogin(self):
         if not self._server():
@@ -124,19 +158,48 @@ class Jellyfin(CBaseHostClass):
         if not login:
             self.loginError = _('Enter the user name of your Jellyfin server in the host settings.')
             return ''
-        if self.token and self.loginFor == (self._server(), login, password):
+        if self.token and self.loginFor == (self._configServer(), login, password):
             return self.token
         self.token = ''
         self.userId = ''
-        self.loginFor = (self._server(), login, password)
-        data = self._json('/Users/AuthenticateByName', {'Username': login, 'Pw': password})
+        self.loginFor = (self._configServer(), login, password)
+        self.baseFix = None
+
+        # is there a Jellyfin server at this address at all
+        code, info = self._request('/System/Info/Public')
+        if not isinstance(info, dict) and code == 0 and not re.search(r'://[^/]+:\d+', self._server()):
+            # "http://192.168.1.10" without the port - try the Jellyfin default 8096
+            withPort = self._server() + ':8096'
+            self.baseFix = (self._configServer(), withPort)
+            code, info = self._request('/System/Info/Public')
+            if not isinstance(info, dict):
+                self.baseFix = None
+        if isinstance(info, dict) and self.lastUrl.endswith('/System/Info/Public'):
+            # http -> https redirect (reverse proxy): log in at the final address, a redirected POST turns into GET
+            final = self.lastUrl[:-len('/System/Info/Public')]
+            if final != self._server():
+                self.baseFix = (self.loginFor[0], final)
+        if not isinstance(info, dict):
+            if code == 0:
+                self.loginError = _('No answer from the Jellyfin server at %s. Check the IP address and port (default 8096) in the host settings and if the server is running.') % self._server()
+            else:
+                self.loginError = _('The address %s does not lead to a Jellyfin server (HTTP %s). Enter the address in the form http://192.168.1.10:8096') % (self._server(), code)
+            return ''
+        printDBG('Jellyfin server %s version %s' % (info.get('ServerName', ''), info.get('Version', '')))
+
+        body = {'Username': login, 'Pw': password}
+        code, data = self._request('/Users/AuthenticateByName', body)
+        if not (isinstance(data, dict) and data.get('AccessToken')) and code in (400, 401, 0):
+            code, data = self._request('/Users/AuthenticateByName', body, embyHeader=True)
         if isinstance(data, dict) and data.get('AccessToken') and data.get('User', {}).get('Id'):
             self.token = ensure_str(data['AccessToken'])
             self.userId = ensure_str(data['User']['Id'])
             self.loginError = ''
+        elif code == 401:
+            self.loginError = _('Jellyfin: wrong user name or password (the user name is the login of the Jellyfin user, not the display name).')
         else:
-            self.loginError = _('Login to the Jellyfin server failed. Please check the server address, user name and password.')
-        printDBG('Jellyfin._getToken -> %s' % bool(self.token))
+            self.loginError = _('Login to the Jellyfin server %s failed (HTTP %s).') % (self._server(), code)
+        printDBG('Jellyfin._getToken -> %s (HTTP %s)' % (bool(self.token), code))
         return self.token
 
     def _items(self, params):
@@ -148,10 +211,10 @@ class Jellyfin(CBaseHostClass):
 
     def _icon(self, item):
         if item.get('ImageTags', {}).get('Primary'):
-            return self.getFullUrl('/Items/%s/Images/Primary?maxWidth=300&quality=90&api_key=%s' % (item['Id'], self.token))
+            return self.getFullUrl('/Items/%s/Images/Primary?maxWidth=300&quality=90&ApiKey=%s' % (item['Id'], self.token))
         series = item.get('SeriesId') or item.get('ParentThumbItemId') or ''
         if series:
-            return self.getFullUrl('/Items/%s/Images/Primary?maxWidth=300&quality=90&api_key=%s' % (series, self.token))
+            return self.getFullUrl('/Items/%s/Images/Primary?maxWidth=300&quality=90&ApiKey=%s' % (series, self.token))
         return ''
 
     def _desc(self, item):
@@ -191,7 +254,7 @@ class Jellyfin(CBaseHostClass):
         if itype in self.VIDEO_TYPES:
             title = self._episodeTitle(item) if itype == 'Episode' else ensure_str(item.get('Name') or '')
             year = item.get('ProductionYear')
-            if itype == 'Movie' and year:
+            if itype == 'Movie' and year and '(%s)' % year not in title:
                 title = '%s (%s)' % (title, year)
             params.update({'type': 'video', 'title': title, 'good_for_fav': True})
             self.addVideo(params)
@@ -256,7 +319,7 @@ class Jellyfin(CBaseHostClass):
         printDBG('Jellyfin.getLinksForVideo [%s]' % cItem.get('item_id', ''))
         if not self._needLogin() and cItem.get('item_id'):
             kind = 'Audio' if cItem.get('type') == 'audio' else 'Videos'
-            url = self.getFullUrl('/%s/%s/stream?static=true&api_key=%s' % (kind, cItem['item_id'], urllib_quote(self.token)))
+            url = self.getFullUrl('/%s/%s/stream?static=true&ApiKey=%s' % (kind, cItem['item_id'], urllib_quote(self.token)))
             return [{'name': 'Jellyfin', 'url': url, 'need_resolve': 0}]
         return []
 
