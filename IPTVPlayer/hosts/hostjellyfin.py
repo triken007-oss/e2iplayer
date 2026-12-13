@@ -19,6 +19,7 @@ LAST_MODIFIED = "13.12.2026"
 # 13.12.2026 - new host
 # 13.12.2026 - address copied from the browser (/web/#/...) and without port accepted, X-Emby-Authorization
 #              fallback for older servers, login errors say what is wrong (no answer / not Jellyfin / password)
+# 13.12.2026 - API key in the settings as an alternative to the password
 ###################################################
 # LOCAL import
 ###################################################
@@ -40,12 +41,14 @@ from Components.config import config, ConfigText, getConfigListEntry
 config.plugins.iptvplayer.jellyfin_server = ConfigText(default='', fixed_size=False)
 config.plugins.iptvplayer.jellyfin_login = ConfigLogin(default='', fixed_size=False)
 config.plugins.iptvplayer.jellyfin_password = ConfigSecret(default='', fixed_size=False)
+config.plugins.iptvplayer.jellyfin_apikey = ConfigSecret(default='', fixed_size=False)
 
 
 def GetConfigList():
     return [getConfigListEntry(_("Server (e.g. http://192.168.1.10:8096):"), config.plugins.iptvplayer.jellyfin_server),
             getConfigListEntry(_("User name:"), config.plugins.iptvplayer.jellyfin_login),
-            getConfigListEntry(_("Password:"), config.plugins.iptvplayer.jellyfin_password)]
+            getConfigListEntry(_("Password:"), config.plugins.iptvplayer.jellyfin_password),
+            getConfigListEntry(_("API key (instead of the password, optional):"), config.plugins.iptvplayer.jellyfin_apikey)]
 
 
 def gettytul():
@@ -155,14 +158,15 @@ class Jellyfin(CBaseHostClass):
     def _getToken(self):
         login = ensure_str(config.plugins.iptvplayer.jellyfin_login.value).strip()
         password = ensure_str(config.plugins.iptvplayer.jellyfin_password.value)
-        if not login:
+        apiKey = ensure_str(config.plugins.iptvplayer.jellyfin_apikey.value).strip()
+        if not login and not apiKey:
             self.loginError = _('Enter the user name of your Jellyfin server in the host settings.')
             return ''
-        if self.token and self.loginFor == (self._configServer(), login, password):
+        if self.token and self.loginFor == (self._configServer(), login, password, apiKey):
             return self.token
         self.token = ''
         self.userId = ''
-        self.loginFor = (self._configServer(), login, password)
+        self.loginFor = (self._configServer(), login, password, apiKey)
         self.baseFix = None
 
         # is there a Jellyfin server at this address at all
@@ -187,6 +191,9 @@ class Jellyfin(CBaseHostClass):
             return ''
         printDBG('Jellyfin server %s version %s' % (info.get('ServerName', ''), info.get('Version', '')))
 
+        if apiKey:
+            return self._getTokenApiKey(apiKey, login)
+
         body = {'Username': login, 'Pw': password}
         code, data = self._request('/Users/AuthenticateByName', body)
         if not (isinstance(data, dict) and data.get('AccessToken')) and code in (400, 401, 0):
@@ -200,6 +207,35 @@ class Jellyfin(CBaseHostClass):
         else:
             self.loginError = _('Login to the Jellyfin server %s failed (HTTP %s).') % (self._server(), code)
         printDBG('Jellyfin._getToken -> %s (HTTP %s)' % (bool(self.token), code))
+        return self.token
+
+    def _getTokenApiKey(self, apiKey, login):
+        # an API key (Dashboard -> API Keys) belongs to no user: the libraries are those of the user
+        # from the user name field, without it of the first administrator
+        self.token = apiKey
+        code, users = self._request('/Users')
+        if not isinstance(users, list) or not users:
+            self.token = ''
+            if code == 401:
+                self.loginError = _('Jellyfin: the API key is not valid (Dashboard -> API Keys).')
+            else:
+                self.loginError = _('Jellyfin: no user list with the API key (HTTP %s).') % code
+            return ''
+        user = None
+        if login:
+            user = next((u for u in users if ensure_str(u.get('Name') or '').lower() == login.lower()), None)
+            if not user:
+                self.token = ''
+                self.loginError = _('Jellyfin: there is no user "%s" on the server.') % login
+                return ''
+        if not user:
+            user = next((u for u in users if (u.get('Policy') or {}).get('IsAdministrator')), users[0])
+        self.userId = ensure_str(user.get('Id') or '')
+        if not self.userId:
+            self.token = ''
+            return ''
+        self.loginError = ''
+        printDBG('Jellyfin._getTokenApiKey -> user %s' % ensure_str(user.get('Name') or ''))
         return self.token
 
     def _items(self, params):
