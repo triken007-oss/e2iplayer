@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-LAST_MODIFIED = "04.10.2026"
+LAST_MODIFIED = "13.12.2026"
 # 03.10.2026 - revival for the current christusvincit-tv.pl (PHP-Fusion pages)
 #   The own Kaltura media servers (mediaserwer3/mediaserver4) are gone; the recordings are
 #   Vimeo showcases / Vimeo live events and a YouTube live embed. Main page sections + side
@@ -307,6 +307,9 @@ class Christusvincit(GenericFolderWatchedScraperMixin, CBaseHostClass):
         # raw bytes: fixCharset repairs the mixed UTF-8 / ISO-8859-2 pages
         addParams['convert_charset'] = False
         sts, data = self.cm.getPage(url, addParams, post_data)
+        # On Python 3 the urllib backend flags even a successful raw byte response as non-text.
+        if not sts and isinstance(data, bytes) and data and self.cm.meta.get('status_code') == 200:
+            sts = True
         if sts:
             data = fixCharset(data)
         return sts, data
