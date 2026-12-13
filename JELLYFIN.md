@@ -9,7 +9,7 @@ Host **Jellyfin** pozwala przeglądać i odtwarzać na dekoderze Enigma2 filmy, 
 - Przeglądanie bibliotek: foldery, kolekcje, playlisty (w swojej kolejności), seriale → sezony → odcinki, albumy, wykonawcy. Długie listy i wyniki wyszukiwania mają stronicowanie.
 - Opisy z okładkami (opis, rok, gatunki, ocena, czas trwania) w oknie informacji o materiale.
 - Wyszukiwanie w całym serwerze: filmy, odcinki, wideo i muzyka, z historią wyszukiwań.
-- Ulubione E2iPlayer. W ulubionych nie jest zapisywany token, a link do strumienia jest tworzony przy każdym odtworzeniu. Okładki i strumienie używają nagłówka autoryzacji zamiast tokena w adresie.
+- Ulubione E2iPlayer. W ulubionych nie jest zapisywany token, a link do strumienia jest tworzony przy każdym odtworzeniu. Okładki i strumienie dla zewnętrznych odtwarzaczy używają nagłówka autoryzacji zamiast tokena w adresie. Wbudowane odtwarzacze Mini/Standard nie przyjmują nagłówków, więc ich jednorazowy adres odtwarzania zawiera token.
 - Odtwarzanie bezpośrednie (direct play) oryginalnego pliku. Serwer nie transkoduje, więc nie obciąża procesora.
 
 Działa z Jellyfin 10.8 i nowszym, łącznie z 12.x.
@@ -48,6 +48,7 @@ killall -9 enigma2
 | `IPTVPlayer/hosts/hostgroups.txt` | `/usr/lib/enigma2/python/Plugins/Extensions/IPTVPlayer/hosts/` |
 | `IPTVPlayer/icons/PlayerSelector/jellyfin100.png`, `jellyfin120.png`, `jellyfin135.png` | `/usr/lib/enigma2/python/Plugins/Extensions/IPTVPlayer/icons/PlayerSelector/` |
 | `IPTVPlayer/icons/logos/jellyfinlogo.png` | `/usr/lib/enigma2/python/Plugins/Extensions/IPTVPlayer/icons/logos/` |
+| `IPTVPlayer/libs/pCommon.py` | `/usr/lib/enigma2/python/Plugins/Extensions/IPTVPlayer/libs/` (zabezpiecza przekierowania przed wyciekiem tokena) |
 
 Następnie zrestartuj GUI: Menu → Wyłącz → Restart GUI albo `killall -9 enigma2`.
 
@@ -101,5 +102,5 @@ Film się nie odtwarza, choć lista działa: dekoder najpewniej nie obsługuje f
 - Logowanie: `POST /Users/AuthenticateByName` z nagłówkiem `Authorization: MediaBrowser ...`. Dla starszych serwerów jest dodatkowa próba z `X-Emby-Authorization`.
 - Przed logowaniem host sprawdza `/System/Info/Public`, żeby odróżnić brak serwera od złego hasła. Przekierowanie http → https jest akceptowane tylko na tym samym hoście.
 - Biblioteki: `/Users/<id>/Views`. Zawartość: `/Users/<id>/Items?ParentId=...` ze stronicowaniem. Playlisty: `/Playlists/<id>/Items`, bez sortowania, więc zachowują swoją kolejność.
-- Strumień: `/Videos/<id>/stream?static=true` (muzyka: `/Audio/...`) z autoryzacją w nagłówku `Authorization`. Token nie jest doklejany do adresu okładki ani strumienia.
+- Strumień: `/Videos/<id>/stream?static=true` (muzyka: `/Audio/...`) z autoryzacją w nagłówku `Authorization`, jeśli wybrany odtwarzacz ją obsługuje. Mini/Standard potrzebują parametru `ApiKey`, bo przekazują do Enigma2 sam adres bez nagłówków. Token nie jest doklejany do adresu okładki ani zapisywanego ulubionego.
 - Kod hosta: [`IPTVPlayer/hosts/hostjellyfin.py`](IPTVPlayer/hosts/hostjellyfin.py).

@@ -330,6 +330,31 @@ class NoRedirection(HTTPRedirectHandler):
     http_error_308 = http_error_302
 
 
+class SafeRedirectHandler(HTTPRedirectHandler):
+    # urllib otherwise copies every explicit header into a redirect, including Authorization / Cookie on another origin
+    REDIRECT_SECRET_HEADERS = ('authorization', 'proxy-authorization', 'cookie', 'x-emby-authorization')
+
+    @staticmethod
+    def _origin(url):
+        try:
+            parts = urlparse(url)
+            port = parts.port
+            if port is None:
+                port = 443 if parts.scheme == 'https' else 80
+            return (parts.scheme.lower(), (parts.hostname or '').lower(), port)
+        except Exception:
+            return None
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newreq = HTTPRedirectHandler.redirect_request(self, req, fp, code, msg, headers, newurl)
+        if newreq is not None and self._origin(req.full_url) != self._origin(newurl):
+            for headerDict in (newreq.headers, newreq.unredirected_hdrs):
+                for key in list(headerDict):
+                    if key.lower() in self.REDIRECT_SECRET_HEADERS:
+                        del headerDict[key]
+        return newreq
+
+
 class MultipartPostHandler(BaseHandler):
     handler_order = HTTPHandler.handler_order - 10
 
@@ -2266,6 +2291,8 @@ class common:
 
         if params.get('no_redirection', False):
             customOpeners.append(NoRedirection())
+        else:
+            customOpeners.append(SafeRedirectHandler())
 
         if None is not params.get('ssl_protocol', None):
             sslMinVer = self.getUrllibSSLMinimumVersion(params['ssl_protocol'])

@@ -12,14 +12,15 @@ LAST_MODIFIED = "13.12.2026"
 #   Playback: /Videos/<id>/stream?static=true (direct play of the original file, no transcoding)
 #   and /Audio/<id>/stream?static=true for music; the extensionless endpoint answers with the real
 #   Content-Type, so it works for mp4 / mkv / ts alike. Covers and streams authorize with the
-#   Authorization header, so the token lands neither in favourites nor in a stored URL.
+#   Authorization header whenever the selected player supports it; mini / standard get the token in the
+#   playback URL because Enigma2 cannot receive the header from them.
 #   Search: searchTerm over the whole server (movies / episodes / videos / audio), 200 rows per page.
 # 13.12.2026 - new host
 # 13.12.2026 - address copied from the browser (/web/#/...) and without port accepted, X-Emby-Authorization
 #              fallback for older servers, login errors say what is wrong (no answer / not Jellyfin / password)
 # 13.12.2026 - API key in the settings as an alternative to the password
 # 13.12.2026 - playlists, search paging, the default port behind another service, trusted redirects only,
-#              covers / streams without a token in the URL, explicit opt-in for unencrypted HTTP
+#              covers / external-player streams without a token in the URL, explicit opt-in for unencrypted HTTP
 ###################################################
 # LOCAL import
 ###################################################
@@ -210,7 +211,12 @@ class Jellyfin(CBaseHostClass):
         if not login and not apiKey:
             self.loginError = _('Enter the user name of your Jellyfin server in the host settings.')
             return ''
-        if urlsplit(self._server()).scheme.lower() == 'http' and not config.plugins.iptvplayer.jellyfin_allow_http.value:
+        try:
+            insecureHttp = urlsplit(self._server()).scheme.lower() == 'http'
+        except ValueError:
+            self.loginError = _('The Jellyfin server address %s is invalid. Check brackets, especially in an IPv6 address.') % self._server()
+            return ''
+        if insecureHttp and not config.plugins.iptvplayer.jellyfin_allow_http.value:
             self.loginError = _('The Jellyfin address uses unencrypted HTTP. Use an HTTPS address or enable "Allow unencrypted HTTP" in the host settings only when this server is in your trusted home network.')
             return ''
         if self.token and self.loginFor == (self._configServer(), login, password, apiKey):
@@ -444,11 +450,29 @@ class Jellyfin(CBaseHostClass):
     ###################################################
     # playback
     ###################################################
+    def _playerNeedsTokenInUrl(self):
+        # mini / standard hand Enigma2 only the URL text. External players and the buffering downloader
+        # understand the Authorization metadata; use it wherever possible and keep the token out of the URL.
+        try:
+            from Plugins.Extensions.IPTVPlayer.components.iptvconfigmenu import GetMoviePlayer
+            from Plugins.Extensions.IPTVPlayer.tools.iptvtools import CMoviePlayerPerHost
+            active = CMoviePlayerPerHost('jellyfin').activePlayer
+            if active.get('buffering') is True:
+                return False
+            player = active.get('player') or GetMoviePlayer(False)
+            return getattr(player, 'value', '') in ('mini', 'standard')
+        except Exception:
+            printExc()
+            return True  # a receiver without the external players is the common case - playback beats hiding a transient URL
+
     def getLinksForVideo(self, cItem):
         printDBG('Jellyfin.getLinksForVideo [%s]' % cItem.get('item_id', ''))
         if not self._needLogin() and cItem.get('item_id'):
             kind = 'Audio' if cItem.get('type') == 'audio' else 'Videos'
-            url = self._authenticatedUrl(self.getFullUrl('/%s/%s/stream?static=true' % (kind, cItem['item_id'])))
+            url = self.getFullUrl('/%s/%s/stream?static=true' % (kind, cItem['item_id']))
+            if self._playerNeedsTokenInUrl():
+                url += '&ApiKey=%s' % urllib_quote(self.token)
+            url = self._authenticatedUrl(url)
             return [{'name': 'Jellyfin', 'url': url, 'need_resolve': 0}]
         return []
 
