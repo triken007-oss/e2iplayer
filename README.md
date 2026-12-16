@@ -7,6 +7,8 @@
   <a href="https://visitorbadge.io/status?path=https://github.com/oe-mirrors/e2iplayer"><img alt="Visitors today" src="https://api.visitorbadge.io/api/daily?path=https://github.com/oe-mirrors/e2iplayer&label=Visitors%20Today&countColor=blue&style=flat"></a>
 </p>
 
+> **Jellyfin:** ta kopia zawiera dodatkowy host Jellyfin (lokalny serwer mediów). Opis i instrukcja: [JELLYFIN.md](JELLYFIN.md).
+
 This plugin was developed with a lot of 💞 for the Enigma2 community. You are free to use and modify it for personal use.
 
 ---

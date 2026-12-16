@@ -247,7 +247,8 @@
  "iptv": [
   "xtream",
   "stalker",
-  "m3upt"
+  "m3upt",
+  "jellyfin"
  ],
  "torrent": [
   "torrentdb",
@@ -341,7 +342,8 @@
   "wolnelekturypl",
   "polskieradio",
   "maxvod",
-  "euronews"
+  "euronews",
+  "jellyfin"
  ],
  "english": [
   "youtube",
